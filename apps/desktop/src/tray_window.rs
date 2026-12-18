@@ -111,12 +111,16 @@ impl State {
 			if let Some(compositor) = &compositor {
 				compositor.show();
 			}
-			// X11, macOS and Windows use winit directly; Wayland ignores these calls.
+			// X11 and the Linux compositors use winit directly; Wayland ignores these calls.
+			// macOS and Windows restore on the UI thread in `take_activation` instead.
+			#[cfg(target_os = "linux")]
 			if activation.is_none() {
 				window.set_visible(true);
 				window.set_minimized(false);
 				window.focus_window();
 			}
+			#[cfg(not(target_os = "linux"))]
+			let _ = &window;
 			if let (Some(activation), Some(token)) = (&activation, token) {
 				activation.activate(token);
 			}
