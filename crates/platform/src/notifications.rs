@@ -962,6 +962,14 @@ pub fn debug_activation_check(channel: model::Id) -> model::Id {
 mod tests {
 	use super::*;
 
+	/// Bounds stream reads so a rejected response fails the test instead of hanging it.
+	#[cfg(target_os = "linux")]
+	async fn wait_within(shown: linux::Shown) -> Option<Option<String>> {
+		tokio::time::timeout(std::time::Duration::from_secs(5), linux::wait(shown))
+			.await
+			.expect("a notification response arrives")
+	}
+
 	#[cfg(debug_assertions)]
 	#[test]
 	fn activation_click_restores_generic_alerts_and_keeps_the_token() {
@@ -1013,7 +1021,7 @@ mod tests {
 				early_token: None,
 				early: std::collections::VecDeque::new(),
 			};
-			assert_eq!(linux::wait(shown).await, Some(Some("tok".to_owned())));
+			assert_eq!(wait_within(shown).await, Some(Some("tok".to_owned())));
 
 			let sender = bus::client(&address, Duration::from_secs(2)).await;
 			let name = sender.unique_name().unwrap().to_string();
@@ -1036,7 +1044,7 @@ mod tests {
 				early_token: None,
 				early: std::collections::VecDeque::new(),
 			};
-			assert_eq!(linux::wait(shown).await, None);
+			assert_eq!(wait_within(shown).await, None);
 		});
 	}
 
@@ -1606,7 +1614,7 @@ mod tests {
 				&(5u32, "default"),
 			)
 			.await;
-			assert_eq!(linux::wait(shown).await, Some(Some("real".to_owned())));
+			assert_eq!(wait_within(shown).await, Some(Some("real".to_owned())));
 		});
 	}
 
@@ -1648,7 +1656,7 @@ mod tests {
 			)
 			.await;
 			assert_eq!(
-				linux::wait(shown).await,
+				wait_within(shown).await,
 				Some(Some("early-token".to_owned()))
 			);
 		});
@@ -1735,7 +1743,7 @@ mod tests {
 			)
 			.await;
 			assert_eq!(
-				linux::wait(shown).await,
+				wait_within(shown).await,
 				Some(None),
 				"a forged early token is not used by a real click"
 			);
@@ -1780,19 +1788,24 @@ mod tests {
 			let mut token = None;
 			// The bus also delivers bootstrap traffic such as NameAcquired; only the two
 			// tokens under test matter here.
-			let mut tokens = 0;
-			while tokens < 2 {
-				let message = stream.try_next().await.expect("stream").expect("message");
-				if message
-					.header()
-					.member()
-					.is_some_and(|member| member.as_str() == "ActivationToken")
-				{
-					tokens += 1;
+			let retained = tokio::time::timeout(Duration::from_secs(5), async {
+				let mut tokens = 0;
+				while tokens < 2 {
+					let message = stream.try_next().await.expect("stream").expect("message");
+					if message
+						.header()
+						.member()
+						.is_some_and(|member| member.as_str() == "ActivationToken")
+					{
+						tokens += 1;
+					}
+					linux::retain_early(&mut early, &mut token, message);
 				}
-				linux::retain_early(&mut early, &mut token, message);
-			}
-			let retained = token.expect("token retained");
+				token
+			})
+			.await
+			.expect("both tokens arrive");
+			let retained = retained.expect("token retained");
 			assert!(matches!(
 				linux::accept(&retained, 7, Some(&server_name)),
 				Some(linux::Event::Token(ref value)) if value == "newest"
