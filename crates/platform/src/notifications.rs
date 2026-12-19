@@ -65,6 +65,8 @@ pub enum Status {
 	Denied,
 	Unavailable,
 	QueueFull,
+	/// A delivery attempt failed after the platform preflight succeeded; the next alert retries.
+	Failed,
 }
 
 impl Status {
@@ -77,7 +79,7 @@ impl Status {
 			Self::QueueFull => {
 				"Notification queue full; an alert was skipped. Unread indicators are retained."
 			}
-			Self::Unavailable => {
+			Self::Unavailable | Self::Failed => {
 				#[cfg(target_os = "macos")]
 				{
 					"System notifications unavailable. Run the packaged Serein.app and check System Settings > Notifications."
@@ -296,11 +298,11 @@ impl Notifications {
 		self.enqueue_channel(alert, None)
 	}
 	fn enqueue_channel(&self, alert: Alert, channel: Option<model::Id>) -> bool {
-		// `Unavailable` is a transient delivery failure: the next alert must reach the worker
-		// so it can retry instead of requiring an enable toggle.
+		// `Failed` is a post-preflight delivery failure: the next alert must reach the worker
+		// so it can retry. `Unavailable` means preflight could not establish readiness.
 		if !matches!(
 			self.status(),
-			Status::Ready | Status::QueueFull | Status::Unavailable
+			Status::Ready | Status::QueueFull | Status::Failed
 		) {
 			return false;
 		}
@@ -340,6 +342,7 @@ impl Notifications {
 			2 => Status::Ready,
 			3 => Status::Denied,
 			5 => Status::QueueFull,
+			6 => Status::Failed,
 			_ => Status::Unavailable,
 		}
 	}
@@ -460,7 +463,7 @@ fn worker_with(
 				outstanding = Some(handle);
 				Status::Ready
 			}
-			Err(()) => Status::Unavailable,
+			Err(()) => Status::Failed,
 		};
 		if current.load(Ordering::Acquire) != generation {
 			close(&mut outstanding);
@@ -1384,9 +1387,9 @@ mod tests {
 		worker.join().expect("worker exits");
 	}
 
-	/// A delivery failure must not stop the producer from offering the next alert.
+	/// A delivery failure must not stop the producer, but a failed platform preflight must.
 	#[test]
-	fn unavailable_status_still_accepts_the_next_alert() {
+	fn delivery_failure_retries_while_preflight_failure_blocks() {
 		let mut notifications = Notifications::new(|| {}, |_| {});
 		let (send, receive) = mpsc::sync_channel(QUEUE_ITEMS);
 		notifications.send = Some(send);
@@ -1395,6 +1398,11 @@ mod tests {
 			.status
 			.store(encoded(1, Status::Unavailable), Ordering::Release);
 		assert_eq!(notifications.status(), Status::Unavailable);
+		assert!(!notifications.notify("Open Serein"));
+		notifications
+			.status
+			.store(encoded(1, Status::Failed), Ordering::Release);
+		assert_eq!(notifications.status(), Status::Failed);
 		assert!(notifications.notify("Open Serein"));
 		assert!(
 			receive
