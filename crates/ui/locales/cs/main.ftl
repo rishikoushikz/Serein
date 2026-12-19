@@ -5599,3 +5599,6 @@ guild-tag-error-capacity = Požadavek nebo odpověď s informacemi o serveru př
 guild-tag-error-forbidden = Přístup odepřen.
 guild-tag-error-rate-limited = Překročen limit požadavků. Chvíli počkejte a zkuste to znovu.
 guild-tag-error-network = Připojení se nezdařilo.
+
+notification-click-open-channel = Otevřít kanál
+notification-click-open-app = Otevřít Serein

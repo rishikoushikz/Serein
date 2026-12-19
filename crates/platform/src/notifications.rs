@@ -99,8 +99,8 @@ struct Alert {
 	title: Box<str>,
 	body: Box<str>,
 	image_path: Option<Box<str>>,
-	/// Whether the click selects a conversation; generic alerts only restore the window.
-	opens_channel: bool,
+	/// Translated label for the desktop's default action.
+	action: Box<str>,
 }
 
 struct Command {
@@ -231,16 +231,22 @@ impl Notifications {
 	}
 
 	/// Queue a privacy-preserving generic alert. False means disabled, unavailable or overloaded.
-	pub fn notify(&self) -> bool {
+	pub fn notify(&self, action: &str) -> bool {
 		self.enqueue(Alert {
 			title: "Serein".into(),
 			body: GENERIC_BODY.into(),
 			image_path: None,
-			opens_channel: false,
+			action: action.into(),
 		})
 	}
-	pub fn notify_message(&self, title: String, body: String, image_path: Option<String>) -> bool {
-		self.message(None, title, body, image_path)
+	pub fn notify_message(
+		&self,
+		title: String,
+		body: String,
+		image_path: Option<String>,
+		action: &str,
+	) -> bool {
+		self.message(None, title, body, image_path, action)
 	}
 	pub fn notify_channel(
 		&self,
@@ -248,8 +254,9 @@ impl Notifications {
 		title: String,
 		body: String,
 		image_path: Option<String>,
+		action: &str,
 	) -> bool {
-		self.message(Some(channel), title, body, image_path)
+		self.message(Some(channel), title, body, image_path, action)
 	}
 	/// The channel of a click (if the alert had one) or `Some(None)` for a generic alert
 	/// that still asked to restore the window. `None` means no current click.
@@ -265,6 +272,7 @@ impl Notifications {
 		title: String,
 		body: String,
 		image_path: Option<String>,
+		action: &str,
 	) -> bool {
 		if title.len() > TITLE_BYTES
 			|| body.len() > BODY_BYTES
@@ -279,7 +287,7 @@ impl Notifications {
 				title: title.into_boxed_str(),
 				body: body.into_boxed_str(),
 				image_path: image_path.map(String::into_boxed_str),
-				opens_channel: false,
+				action: action.into(),
 			},
 			channel,
 		)
@@ -287,9 +295,13 @@ impl Notifications {
 	fn enqueue(&self, alert: Alert) -> bool {
 		self.enqueue_channel(alert, None)
 	}
-	fn enqueue_channel(&self, mut alert: Alert, channel: Option<model::Id>) -> bool {
-		alert.opens_channel = channel.is_some();
-		if !matches!(self.status(), Status::Ready | Status::QueueFull) {
+	fn enqueue_channel(&self, alert: Alert, channel: Option<model::Id>) -> bool {
+		// `Unavailable` is a transient delivery failure: the next alert must reach the worker
+		// so it can retry instead of requiring an enable toggle.
+		if !matches!(
+			self.status(),
+			Status::Ready | Status::QueueFull | Status::Unavailable
+		) {
 			return false;
 		}
 		let generation = self.generation.load(Ordering::Acquire);
@@ -639,14 +651,7 @@ fn notification(alert: &Alert) -> notify_rust::Notification {
 		.body(&alert.body)
 		.timeout(5_000);
 	#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-	notification.action(
-		"default",
-		if alert.opens_channel {
-			"Open channel"
-		} else {
-			"Open Serein"
-		},
-	);
+	notification.action("default", alert.action.as_ref());
 	if let Some(path) = &alert.image_path
 		&& std::path::Path::new(path.as_ref()).is_file()
 	{
@@ -751,15 +756,7 @@ mod linux {
 			"",
 			alert.title.as_ref(),
 			alert.body.as_ref(),
-			vec![
-				"default".to_owned(),
-				if alert.opens_channel {
-					"Open channel"
-				} else {
-					"Open Serein"
-				}
-				.to_owned(),
-			],
+			vec!["default".to_owned(), alert.action.to_string()],
 			hints(alert),
 			TIMEOUT,
 		);
@@ -1099,7 +1096,7 @@ mod tests {
 			title: "Notification test".into(),
 			body: GENERIC_BODY.into(),
 			image_path: None,
-			opens_channel: false,
+			action: "Open Serein".into(),
 		};
 		let hints = linux::hints(&alert);
 		assert!(hints.contains_key("desktop-entry"));
@@ -1145,14 +1142,14 @@ mod tests {
 			title: "Serein".into(),
 			body: GENERIC_BODY.into(),
 			image_path: None,
-			opens_channel: false,
+			action: "Open Serein".into(),
 		});
 		assert_eq!(alert.summary, "Serein");
 		assert_eq!(alert.body, "You have a new message.");
 		let mut notifications = Notifications::new(|| {}, |_| {});
 		assert_eq!(notifications.status(), Status::Disabled);
 		assert!(notifications.send.is_none());
-		assert!(!notifications.notify());
+		assert!(!notifications.notify("Open Serein"));
 		// Substitute only the queue; tests never authorize or contact an OS notification service.
 		let (send, receive) = mpsc::sync_channel(QUEUE_ITEMS);
 		notifications.send = Some(send);
@@ -1161,9 +1158,9 @@ mod tests {
 			.status
 			.store(encoded(1, Status::Ready), Ordering::Release);
 		for _ in 0..QUEUE_ITEMS {
-			assert!(notifications.notify());
+			assert!(notifications.notify("Open Serein"));
 		}
-		assert!(!notifications.notify());
+		assert!(!notifications.notify("Open Serein"));
 		assert_eq!(notifications.status(), Status::QueueFull);
 		notifications.dismiss();
 		assert_eq!(notifications.status(), Status::Ready);
@@ -1173,10 +1170,10 @@ mod tests {
 				notifications.generation.load(Ordering::Acquire)
 			);
 		}
-		assert!(notifications.notify());
+		assert!(notifications.notify("Open Serein"));
 		notifications.clear();
 		assert_eq!(notifications.status(), Status::Disabled);
-		assert!(!notifications.notify());
+		assert!(!notifications.notify("Open Serein"));
 		for command in receive.try_iter().filter(|command| command.alert.is_some()) {
 			assert_ne!(
 				command.generation,
@@ -1201,13 +1198,19 @@ mod tests {
 			notifications
 				.status
 				.store(encoded(1, Status::Ready), Ordering::Release);
-			assert!(notifications.notify_message("A sender".into(), "Hello there".into(), None));
+			assert!(notifications.notify_message(
+				"A sender".into(),
+				"Hello there".into(),
+				None,
+				"Open Serein"
+			));
 			let alert = receive.try_recv().unwrap().alert.unwrap();
 			assert_eq!((&*alert.title, &*alert.body), ("A sender", "Hello there"));
 			assert!(!notifications.notify_message(
 				"x".repeat(TITLE_BYTES + 1),
 				"Message".into(),
-				None
+				None,
+				"Open Serein"
 			));
 			assert!(receive.try_recv().is_err());
 		}
@@ -1368,7 +1371,7 @@ mod tests {
 					title: "Serein".into(),
 					body: GENERIC_BODY.into(),
 					image_path: None,
-					opens_channel: false,
+					action: "Open Serein".into(),
 				}),
 			})
 			.expect("queue alert");
@@ -1379,6 +1382,25 @@ mod tests {
 		assert_eq!(attempts.load(Ordering::Acquire), 2);
 		drop(send);
 		worker.join().expect("worker exits");
+	}
+
+	/// A delivery failure must not stop the producer from offering the next alert.
+	#[test]
+	fn unavailable_status_still_accepts_the_next_alert() {
+		let mut notifications = Notifications::new(|| {}, |_| {});
+		let (send, receive) = mpsc::sync_channel(QUEUE_ITEMS);
+		notifications.send = Some(send);
+		notifications.generation.store(1, Ordering::Release);
+		notifications
+			.status
+			.store(encoded(1, Status::Unavailable), Ordering::Release);
+		assert_eq!(notifications.status(), Status::Unavailable);
+		assert!(notifications.notify("Open Serein"));
+		assert!(
+			receive
+				.try_recv()
+				.is_ok_and(|command| command.alert.is_some())
+		);
 	}
 
 	/// Private bus and a controllable notification service for the Linux listener tests.
@@ -1536,7 +1558,7 @@ mod tests {
 				title: "Serein".into(),
 				body: super::GENERIC_BODY.into(),
 				image_path: None,
-				opens_channel: false,
+				action: "Open Serein".into(),
 			}
 		}
 

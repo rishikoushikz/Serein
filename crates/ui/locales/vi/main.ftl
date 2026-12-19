@@ -5622,3 +5622,6 @@ guild-tag-error-capacity = Yêu cầu hoặc phản hồi thông tin máy chủ 
 guild-tag-error-forbidden = Không có quyền truy cập.
 guild-tag-error-rate-limited = Đã vượt quá giới hạn tốc độ. Vui lòng đợi một lát rồi thử lại.
 guild-tag-error-network = Kết nối thất bại.
+
+notification-click-open-channel = Mở kênh
+notification-click-open-app = Mở Serein

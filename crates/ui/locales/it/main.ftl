@@ -5573,3 +5573,6 @@ guild-tag-error-capacity = La richiesta o la risposta delle informazioni del ser
 guild-tag-error-forbidden = Permesso negato.
 guild-tag-error-rate-limited = Limite di richieste raggiunto. Attendi un momento e riprova.
 guild-tag-error-network = Connessione non riuscita.
+
+notification-click-open-channel = Apri canale
+notification-click-open-app = Apri Serein

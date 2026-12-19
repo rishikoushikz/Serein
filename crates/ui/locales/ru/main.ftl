@@ -5617,3 +5617,6 @@ guild-tag-error-capacity = Запрос или ответ с информаци�
 guild-tag-error-forbidden = Доступ запрещён.
 guild-tag-error-rate-limited = Превышен лимит запросов. Подождите немного и повторите попытку.
 guild-tag-error-network = Ошибка подключения.
+
+notification-click-open-channel = Открыть канал
+notification-click-open-app = Открыть Serein

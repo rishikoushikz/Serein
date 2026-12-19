@@ -5646,3 +5646,6 @@ guild-tag-error-capacity = Server info request or response exceeded safe capacit
 guild-tag-error-forbidden = Permission denied.
 guild-tag-error-rate-limited = Rate limited. Wait a moment and try again.
 guild-tag-error-network = Connection failed.
+
+notification-click-open-channel = Open channel
+notification-click-open-app = Open Serein

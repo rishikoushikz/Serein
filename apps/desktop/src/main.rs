@@ -7175,10 +7175,13 @@ impl eframe::App for Desktop {
 					avatar_key,
 					image_path,
 				} => {
-					if self
-						.notifications
-						.notify_channel(channel, title, body, image_path)
-						&& let Some(worker) = &self.avatars
+					if self.notifications.notify_channel(
+						channel,
+						title,
+						body,
+						image_path,
+						&ui::i18n::translate("notification-click-open-channel"),
+					) && let Some(worker) = &self.avatars
 					{
 						worker.request_with_animation(avatar_key, false);
 					}
@@ -7799,7 +7802,8 @@ impl eframe::App for Desktop {
 			if std::mem::take(&mut self.messaging.notification_test_requested)
 				&& self.messaging.notification_test_available
 			{
-				self.notifications.notify();
+				self.notifications
+					.notify(&ui::i18n::translate("notification-click-open-app"));
 			}
 			// Park or restore staged files after navigation without polling workers again.
 			let state = &self.state;

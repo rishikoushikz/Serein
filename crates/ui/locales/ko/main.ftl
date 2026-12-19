@@ -5586,3 +5586,6 @@ guild-tag-error-capacity = 서버 정보 요청 또는 응답이 안전 용량�
 guild-tag-error-forbidden = 권한이 거부되었습니다.
 guild-tag-error-rate-limited = 요청 제한에 도달했습니다. 잠시 후 다시 시도해 주세요.
 guild-tag-error-network = 연결에 실패했습니다.
+
+notification-click-open-channel = 채널 열기
+notification-click-open-app = Serein 열기

@@ -5578,3 +5578,6 @@ guild-tag-error-capacity = 服务器信息请求或响应超出了安全容量�
 guild-tag-error-forbidden = 权限不足。
 guild-tag-error-rate-limited = 请求过于频繁，请稍后再试。
 guild-tag-error-network = 连接失败。
+
+notification-click-open-channel = 打开频道
+notification-click-open-app = 打开 Serein

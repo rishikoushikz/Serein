@@ -5548,3 +5548,6 @@ guild-tag-error-capacity = サーバー情報のリクエストまたは応答�
 guild-tag-error-forbidden = 権限がありません。
 guild-tag-error-rate-limited = レート制限中です。しばらく待ってから再試行してください。
 guild-tag-error-network = 接続に失敗しました。
+
+notification-click-open-channel = チャンネルを開く
+notification-click-open-app = Serein を開く

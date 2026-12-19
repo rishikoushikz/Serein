@@ -5573,3 +5573,6 @@ guild-tag-error-capacity = La requête ou la réponse d'informations du serveur 
 guild-tag-error-forbidden = Autorisation refusée.
 guild-tag-error-rate-limited = Limite de requêtes atteinte. Patientez un instant puis réessayez.
 guild-tag-error-network = Échec de la connexion.
+
+notification-click-open-channel = Ouvrir le salon
+notification-click-open-app = Ouvrir Serein
