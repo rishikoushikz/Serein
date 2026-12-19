@@ -10,6 +10,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
+use super::Valid;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
@@ -21,10 +23,9 @@ const REPLY_LIMIT: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub struct Umbriel(Sender<Request>);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Request {
 	Hide,
-	Show,
+	Show(Valid),
 }
 
 impl Umbriel {
@@ -55,7 +56,10 @@ impl Umbriel {
 				while let Ok(first) = receive.recv() {
 					let result = match latest(first, &receive) {
 						Request::Hide => park(&socket, std::process::id(), &mut floated),
-						Request::Show => restore(&socket, std::process::id(), &mut floated),
+						Request::Show(valid) if valid() => {
+							restore(&socket, std::process::id(), &mut floated)
+						}
+						Request::Show(_) => Ok(()),
 					};
 					if let Err(error) = result {
 						eprintln!("umbriel window hiding failed: {error}");
@@ -71,9 +75,9 @@ impl Umbriel {
 		let _ = self.0.send(Request::Hide);
 	}
 
-	/// Brings this process's windows back, tiling again any window floated only to park it.
-	pub fn show(&self) {
-		let _ = self.0.send(Request::Show);
+	/// Queues a show that is dropped when `valid` no longer holds at execution time.
+	pub fn show_when(&self, valid: Valid) {
+		let _ = self.0.send(Request::Show(valid));
 	}
 }
 

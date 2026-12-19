@@ -94,7 +94,7 @@ impl Hider {
 	/// Moves this process's windows out of sight without focusing the hidden workspace.
 	pub fn hide(&self) {
 		match &self.backend {
-			Backend::Hyprland(socket) => run(socket, Arc::new(|| true), move |socket| {
+			Backend::Hyprland(socket) => run(socket, Arc::new(|| true), move |socket, _| {
 				move_window(socket, WORKSPACE, Some(WORKSPACE))
 			}),
 			Backend::KWin(kwin) => kwin.set(kwin::State::Hidden),
@@ -128,26 +128,11 @@ impl Hider {
 	pub fn show_when(&self, valid: Valid) {
 		let socket = match &self.backend {
 			Backend::Hyprland(socket) => socket,
-			Backend::KWin(kwin) => {
-				if valid() {
-					kwin.set(kwin::State::Shown);
-				}
-				return;
-			}
-			Backend::Niri(niri) => {
-				if valid() {
-					niri.show();
-				}
-				return;
-			}
-			Backend::Umbriel(umbriel) => {
-				if valid() {
-					umbriel.show();
-				}
-				return;
-			}
+			Backend::KWin(kwin) => return kwin.set_when(kwin::State::Shown, valid),
+			Backend::Niri(niri) => return niri.show_when(valid),
+			Backend::Umbriel(umbriel) => return umbriel.show_when(valid),
 		};
-		run(socket, valid, move |socket| {
+		run(socket, valid, move |socket, valid| {
 			let active = request(socket, "j/activeworkspace")?;
 			let active: serde_json::Value = serde_json::from_slice(&active)?;
 			let id = active
@@ -159,6 +144,9 @@ impl Hider {
 				.and_then(|value| value.as_str())
 				.or(id.as_deref())
 				.ok_or("active workspace has no address or id")?;
+			if !valid() {
+				return Ok(());
+			}
 			move_window(socket, workspace, id.as_deref())
 		});
 	}
@@ -202,7 +190,9 @@ fn hyprland_socket() -> Option<std::path::PathBuf> {
 fn run(
 	socket: &std::path::Path,
 	valid: Valid,
-	command: impl FnOnce(&std::path::Path) -> Result<(), Box<dyn std::error::Error>> + Send + 'static,
+	command: impl FnOnce(&std::path::Path, &Valid) -> Result<(), Box<dyn std::error::Error>>
+	+ Send
+	+ 'static,
 ) {
 	let socket = socket.to_owned();
 	// Local socket traffic stays off the render thread; a stalled compositor must not stall the UI.
@@ -210,7 +200,7 @@ fn run(
 		if !valid() {
 			return;
 		}
-		if let Err(error) = command(&socket) {
+		if let Err(error) = command(&socket, &valid) {
 			eprintln!("Hyprland window hiding failed: {error}");
 		}
 	});

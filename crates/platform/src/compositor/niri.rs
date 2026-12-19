@@ -7,6 +7,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
+use super::Valid;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
@@ -18,10 +20,9 @@ const REPLY_LIMIT: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub struct Niri(Sender<Request>);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Request {
 	Hide,
-	Show,
+	Show(Valid),
 }
 
 impl Niri {
@@ -38,7 +39,8 @@ impl Niri {
 				while let Ok(first) = receive.recv() {
 					let result = match latest(first, &receive) {
 						Request::Hide => park(&socket, std::process::id()),
-						Request::Show => restore(&socket, std::process::id()),
+						Request::Show(valid) if valid() => restore(&socket, std::process::id()),
+						Request::Show(_) => Ok(()),
 					};
 					if let Err(error) = result {
 						eprintln!("niri window hiding failed: {error}");
@@ -54,9 +56,9 @@ impl Niri {
 		let _ = self.0.send(Request::Hide);
 	}
 
-	/// Brings this process's windows to the focused workspace and focuses them.
-	pub fn show(&self) {
-		let _ = self.0.send(Request::Show);
+	/// Queues a show that is dropped when `valid` no longer holds at execution time.
+	pub fn show_when(&self, valid: Valid) {
+		let _ = self.0.send(Request::Show(valid));
 	}
 }
 

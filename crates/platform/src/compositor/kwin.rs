@@ -9,6 +9,8 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::watch;
 
+use super::Valid;
+
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -21,9 +23,9 @@ pub enum State {
 }
 
 /// Commands one background worker; the latest requested state wins.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct KWin {
-	desired: watch::Sender<State>,
+	desired: watch::Sender<(State, Valid)>,
 	available: Arc<AtomicBool>,
 }
 
@@ -48,7 +50,8 @@ impl KWin {
 			}
 			_ => Target::Pid(std::process::id()),
 		};
-		let (desired, changes) = watch::channel(State::Shown);
+		let initial: Valid = Arc::new(|| true);
+		let (desired, changes) = watch::channel((State::Shown, initial));
 		let available = Arc::new(AtomicBool::new(false));
 		runtime.spawn(worker(changes, available.clone(), dir, target));
 		Some(Self { desired, available })
@@ -60,7 +63,21 @@ impl KWin {
 	}
 
 	pub fn set(&self, state: State) {
-		self.desired.send_replace(state);
+		self.set_when(state, Arc::new(|| true));
+	}
+
+	/// Queues a state change that is dropped when `valid` no longer holds at execution time.
+	pub fn set_when(&self, state: State, valid: Valid) {
+		self.desired.send_replace((state, valid));
+	}
+}
+
+impl std::fmt::Debug for KWin {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter
+			.debug_struct("KWin")
+			.field("available", &self.available.load(Ordering::Acquire))
+			.finish()
 	}
 }
 
@@ -116,7 +133,7 @@ for (const w of kwin6 ? workspace.windowList() : workspace.clientList()) {{
 }
 
 async fn worker(
-	mut changes: watch::Receiver<State>,
+	mut changes: watch::Receiver<(State, Valid)>,
 	available: Arc<AtomicBool>,
 	dir: PathBuf,
 	target: Target,
@@ -151,7 +168,10 @@ async fn worker(
 	};
 	available.store(true, Ordering::Release);
 	while changes.changed().await.is_ok() {
-		let state = *changes.borrow_and_update();
+		let (state, valid) = changes.borrow_and_update().clone();
+		if !valid() {
+			continue;
+		}
 		let path = &paths[state as usize];
 		match tokio::time::timeout(TIMEOUT, run(&bus, &scripting, &name, path)).await {
 			Ok(Ok(())) => {}
