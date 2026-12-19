@@ -18,13 +18,15 @@ mod wayland {
 		HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 	};
 
-	/// A borrowed xdg-activation binding for the main window. Clones share the proxies;
-	/// drop every clone before the winit window that owns the surface.
+	/// A borrowed xdg-activation binding for the main window. It retains the window so the
+	/// borrowed display and surface cannot be destroyed while any clone is usable; proxies
+	/// and the backend are declared before the owner and therefore drop first.
 	#[derive(Clone)]
 	pub struct Activation {
 		connection: Connection,
 		activation: XdgActivationV1,
 		surface: wl_surface::WlSurface,
+		_window: std::sync::Arc<winit::window::Window>,
 	}
 
 	#[derive(Default)]
@@ -33,16 +35,18 @@ mod wayland {
 	}
 
 	impl Activation {
-		/// `None` on X11, or when the compositor does not advertise xdg-activation.
-		pub fn detect(window: &winit::window::Window) -> Option<Self> {
+		/// `None` on X11, or when the compositor does not advertise xdg-activation. The
+		/// returned handle keeps `window` alive for as long as any clone exists.
+		pub fn detect(window: &std::sync::Arc<winit::window::Window>) -> Option<Self> {
 			let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
 				return None;
 			};
 			let RawWindowHandle::Wayland(handle) = window.window_handle().ok()?.as_raw() else {
 				return None;
 			};
-			// SAFETY: every clone is dropped before the winit window (and its display), and
-			// this helper never disconnects the borrowed display or destroys the surface.
+			// SAFETY: the handle retains `window`, so the foreign display and its surface
+			// stay alive until the proxies are dropped; the field order below drops them
+			// before that owner.
 			let backend = unsafe {
 				wayland_backend::sys::client::Backend::from_foreign_display(
 					display.display.as_ptr().cast(),
@@ -53,8 +57,8 @@ mod wayland {
 			let _registry = connection.display().get_registry(&queue.handle(), ());
 			let mut state = State::default();
 			queue.roundtrip(&mut state).ok()?;
-			// SAFETY: the surface is live and owned by the winit window; this only wraps it
-			// so xdg-activation can name it.
+			// SAFETY: the surface is live and owned by the retained window; this only wraps
+			// it so xdg-activation can name it.
 			let id = unsafe {
 				wayland_backend::sys::client::ObjectId::from_ptr(
 					wl_surface::WlSurface::interface(),
@@ -67,6 +71,7 @@ mod wayland {
 				connection,
 				activation: state.activation?,
 				surface,
+				_window: std::sync::Arc::clone(window),
 			})
 		}
 
@@ -113,7 +118,7 @@ pub struct Activation;
 
 #[cfg(not(target_os = "linux"))]
 impl Activation {
-	pub fn detect(_: &winit::window::Window) -> Option<Self> {
+	pub fn detect(_: &std::sync::Arc<winit::window::Window>) -> Option<Self> {
 		None
 	}
 	pub fn activate(&self, _: &str) {}

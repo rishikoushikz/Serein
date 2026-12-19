@@ -99,6 +99,8 @@ struct Alert {
 	title: Box<str>,
 	body: Box<str>,
 	image_path: Option<Box<str>>,
+	/// Whether the click selects a conversation; generic alerts only restore the window.
+	opens_channel: bool,
 }
 
 struct Command {
@@ -234,6 +236,7 @@ impl Notifications {
 			title: "Serein".into(),
 			body: GENERIC_BODY.into(),
 			image_path: None,
+			opens_channel: false,
 		})
 	}
 	pub fn notify_message(&self, title: String, body: String, image_path: Option<String>) -> bool {
@@ -276,6 +279,7 @@ impl Notifications {
 				title: title.into_boxed_str(),
 				body: body.into_boxed_str(),
 				image_path: image_path.map(String::into_boxed_str),
+				opens_channel: false,
 			},
 			channel,
 		)
@@ -283,7 +287,8 @@ impl Notifications {
 	fn enqueue(&self, alert: Alert) -> bool {
 		self.enqueue_channel(alert, None)
 	}
-	fn enqueue_channel(&self, alert: Alert, channel: Option<model::Id>) -> bool {
+	fn enqueue_channel(&self, mut alert: Alert, channel: Option<model::Id>) -> bool {
+		alert.opens_channel = channel.is_some();
 		if !matches!(self.status(), Status::Ready | Status::QueueFull) {
 			return false;
 		}
@@ -634,7 +639,14 @@ fn notification(alert: &Alert) -> notify_rust::Notification {
 		.body(&alert.body)
 		.timeout(5_000);
 	#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-	notification.action("default", "Open channel");
+	notification.action(
+		"default",
+		if alert.opens_channel {
+			"Open channel"
+		} else {
+			"Open Serein"
+		},
+	);
 	if let Some(path) = &alert.image_path
 		&& std::path::Path::new(path.as_ref()).is_file()
 	{
@@ -667,9 +679,11 @@ mod linux {
 	const INTERFACE: &str = "org.freedesktop.Notifications";
 	const PATH: &str = "/org/freedesktop/Notifications";
 	const TIMEOUT: i32 = 5_000;
-	/// Bounds `Notify`, the match-rule calls and `CloseNotification` on this connection.
+	/// Bounds each whole call, including the socket write; the connection also applies it to
+	/// reply waits.
 	const METHOD_TIMEOUT: Duration = Duration::from_secs(2);
 	const EARLY_EVENTS: usize = 8;
+	const EARLY_TOKENS: usize = 4;
 	const EARLY_BODY: usize = 4 * 1024;
 
 	pub(super) struct Shown {
@@ -678,9 +692,9 @@ mod linux {
 		pub(super) id: u32,
 		/// Unique name of the connection that answered `Notify`; only it may report this alert.
 		pub(super) server: Option<String>,
-		/// Newest token seen before the reply; kept apart so a busy stream cannot evict it.
-		/// Its sender is validated like any other message once the reply names the server.
-		pub(super) early_token: Option<zbus::Message>,
+		/// Tokens seen before the reply, kept apart from other events and validated after the
+		/// reply. A flood of forged tokens can still evict a genuine one; the queue is bounded.
+		pub(super) early_tokens: VecDeque<zbus::Message>,
 		pub(super) early: VecDeque<zbus::Message>,
 	}
 
@@ -724,7 +738,9 @@ mod linux {
 				.interface(INTERFACE)?
 				.member(member)?
 				.build();
-			dbus.add_match_rule(rule).await?;
+			tokio::time::timeout(METHOD_TIMEOUT, dbus.add_match_rule(rule))
+				.await
+				.map_err(|_| zbus::Error::Failure("notification setup timed out".into()))??;
 		}
 		// Activate the receiver before Notify so a broadcast server's signal cannot arrive
 		// before the stream exists. GNOME's directed signals do not need a match rule.
@@ -735,21 +751,33 @@ mod linux {
 			"",
 			alert.title.as_ref(),
 			alert.body.as_ref(),
-			vec!["default".to_owned(), "Open channel".to_owned()],
+			vec![
+				"default".to_owned(),
+				if alert.opens_channel {
+					"Open channel"
+				} else {
+					"Open Serein"
+				}
+				.to_owned(),
+			],
 			hints(alert),
 			TIMEOUT,
 		);
-		let notify =
-			connection.call_method(Some(INTERFACE), PATH, Some(INTERFACE), "Notify", &args);
+		let notify = tokio::time::timeout(
+			METHOD_TIMEOUT,
+			connection.call_method(Some(INTERFACE), PATH, Some(INTERFACE), "Notify", &args),
+		);
 		pin_mut!(notify);
 		let mut early = VecDeque::new();
-		let mut early_token = None;
+		let mut early_tokens = VecDeque::new();
 		loop {
 			let next = stream.next();
 			pin_mut!(next);
 			match select(notify.as_mut(), next).await {
 				Either::Left((reply, _)) => {
-					let reply = reply?;
+					let reply = reply.map_err(|_| {
+						zbus::Error::Failure("notification call timed out".into())
+					})??;
 					let header = reply.header();
 					let server = header.sender().map(|name| name.as_str().to_owned());
 					let id = reply.body().deserialize::<u32>()?;
@@ -758,12 +786,12 @@ mod linux {
 						stream,
 						id,
 						server,
-						early_token,
+						early_tokens,
 						early,
 					});
 				}
 				Either::Right((Some(Ok(message)), _)) => {
-					retain_early(&mut early, &mut early_token, message);
+					retain_early(&mut early, &mut early_tokens, message);
 				}
 				Either::Right((Some(Err(error)), _)) => return Err(error),
 				Either::Right((None, _)) => {
@@ -778,7 +806,7 @@ mod linux {
 	/// the queue is consumed. The queue and each body are bounded.
 	pub(super) fn retain_early(
 		early: &mut VecDeque<zbus::Message>,
-		token: &mut Option<zbus::Message>,
+		tokens: &mut VecDeque<zbus::Message>,
 		message: zbus::Message,
 	) {
 		let member = {
@@ -799,7 +827,10 @@ mod linux {
 					&& let Ok((_, value)) = message.body().deserialize::<(u32, String)>()
 					&& value.len() <= EARLY_BODY
 				{
-					*token = Some(message);
+					if tokens.len() == EARLY_TOKENS {
+						tokens.pop_front();
+					}
+					tokens.push_back(message);
 				}
 			}
 			Some("ActionInvoked" | "NotificationClosed") if message.body().len() <= EARLY_BODY => {
@@ -845,15 +876,17 @@ mod linux {
 
 	pub(super) fn close(connection: &zbus::Connection, id: u32) {
 		let _ = zbus::block_on(async {
-			connection
-				.call_method(
+			tokio::time::timeout(
+				METHOD_TIMEOUT,
+				connection.call_method(
 					Some(INTERFACE),
 					PATH,
 					Some(INTERFACE),
 					"CloseNotification",
 					&(id,),
-				)
-				.await
+				),
+			)
+			.await
 		});
 	}
 
@@ -867,15 +900,15 @@ mod linux {
 			mut stream,
 			id,
 			server,
-			early_token,
+			early_tokens,
 			early,
 		} = shown;
 		let server = server.as_deref();
 		let mut token = None;
-		if let Some(message) = early_token
-			&& let Some(Event::Token(value)) = accept(&message, id, server)
-		{
-			token = Some(value);
+		for message in early_tokens {
+			if let Some(Event::Token(value)) = accept(&message, id, server) {
+				token = Some(value);
+			}
 		}
 		for message in early {
 			match accept(&message, id, server) {
@@ -1018,7 +1051,7 @@ mod tests {
 				stream,
 				id: 7,
 				server: emitter.unique_name().map(|name| name.to_string()),
-				early_token: None,
+				early_tokens: std::collections::VecDeque::new(),
 				early: std::collections::VecDeque::new(),
 			};
 			assert_eq!(wait_within(shown).await, Some(Some("tok".to_owned())));
@@ -1041,7 +1074,7 @@ mod tests {
 				stream,
 				id: 8,
 				server: emitter.unique_name().map(|name| name.to_string()),
-				early_token: None,
+				early_tokens: std::collections::VecDeque::new(),
 				early: std::collections::VecDeque::new(),
 			};
 			assert_eq!(wait_within(shown).await, None);
@@ -1066,6 +1099,7 @@ mod tests {
 			title: "Notification test".into(),
 			body: GENERIC_BODY.into(),
 			image_path: None,
+			opens_channel: false,
 		};
 		let hints = linux::hints(&alert);
 		assert!(hints.contains_key("desktop-entry"));
@@ -1111,6 +1145,7 @@ mod tests {
 			title: "Serein".into(),
 			body: GENERIC_BODY.into(),
 			image_path: None,
+			opens_channel: false,
 		});
 		assert_eq!(alert.summary, "Serein");
 		assert_eq!(alert.body, "You have a new message.");
@@ -1333,6 +1368,7 @@ mod tests {
 					title: "Serein".into(),
 					body: GENERIC_BODY.into(),
 					image_path: None,
+					opens_channel: false,
 				}),
 			})
 			.expect("queue alert");
@@ -1373,10 +1409,11 @@ mod tests {
 					.spawn()
 					.ok()?;
 				let mut address = String::new();
-				if BufReader::new(child.stdout.take()?)
-					.read_line(&mut address)
-					.is_err()
-				{
+				let started =
+					child.stdout.take().is_some_and(|stdout| {
+						BufReader::new(stdout).read_line(&mut address).is_ok()
+					}) && !address.trim().is_empty();
+				if !started {
 					let _ = child.kill();
 					let _ = child.wait();
 					return None;
@@ -1499,6 +1536,7 @@ mod tests {
 				title: "Serein".into(),
 				body: super::GENERIC_BODY.into(),
 				image_path: None,
+				opens_channel: false,
 			}
 		}
 
@@ -1785,10 +1823,10 @@ mod tests {
 			)
 			.await;
 			let mut early = VecDeque::new();
-			let mut token = None;
+			let mut retained = VecDeque::new();
 			// The bus also delivers bootstrap traffic such as NameAcquired; only the two
 			// tokens under test matter here.
-			let retained = tokio::time::timeout(Duration::from_secs(5), async {
+			tokio::time::timeout(Duration::from_secs(5), async {
 				let mut tokens = 0;
 				while tokens < 2 {
 					let message = stream.try_next().await.expect("stream").expect("message");
@@ -1799,19 +1837,19 @@ mod tests {
 					{
 						tokens += 1;
 					}
-					linux::retain_early(&mut early, &mut token, message);
+					linux::retain_early(&mut early, &mut retained, message);
 				}
-				token
 			})
 			.await
 			.expect("both tokens arrive");
-			let retained = retained.expect("token retained");
+			assert_eq!(retained.len(), 2);
+			let retained = retained.back().expect("tokens retained");
 			assert!(matches!(
-				linux::accept(&retained, 7, Some(&server_name)),
+				linux::accept(retained, 7, Some(&server_name)),
 				Some(linux::Event::Token(ref value)) if value == "newest"
 			));
-			assert!(linux::accept(&retained, 7, Some(":1.999")).is_none());
-			assert!(linux::accept(&retained, 8, Some(&server_name)).is_none());
+			assert!(linux::accept(retained, 7, Some(":1.999")).is_none());
+			assert!(linux::accept(retained, 8, Some(&server_name)).is_none());
 		});
 	}
 }

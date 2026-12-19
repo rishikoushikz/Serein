@@ -2914,7 +2914,7 @@ impl Desktop {
 				let wake = cc.egui_ctx.clone();
 				platform::notifications::Notifications::new(
 					move || wake.request_repaint(),
-					tray_window.notification_restorer(window.clone(), window_activation.clone()),
+					tray_window.notification_restorer(window_activation.clone()),
 				)
 			},
 			uploads: uploads::Uploads::default(),

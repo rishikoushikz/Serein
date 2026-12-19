@@ -158,10 +158,14 @@ not verify delivery of incoming Discord messages.
 On Wayland, GNOME sends an `ActivationToken` signal with a notification click,
 directed to the connection that created the alert. Serein applies that token
 through `xdg-activation-v1` before waking the UI; this is the supported way to
-unminimize, raise and focus the existing window. X11 and other desktops use
-winit's normal window restore, with the compositor hides used for Hyprland,
-KWin, niri and Umbriel. The notification body and its “Open channel” button are
-the same `default` action, so both open the source conversation.
+unminimize, raise and focus the existing window. If a click arrives without a
+usable token and no supported compositor IPC is available, the click still
+reaches the UI but the window may not be raised. On X11 the UI thread runs
+winit's normal restore when it shows the window, and Hyprland, KWin, niri and
+Umbriel are raised through their own compositor IPC. Only alerts for a channel
+open the source conversation; a generic alert uses an “Open Serein” action and
+only restores the window. The notification body and its action button are the
+same `default` action.
 
 ## Linux system appearance
 
