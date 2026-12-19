@@ -111,8 +111,8 @@ impl Hider {
 	/// Moves this process's windows out of sight without focusing the hidden workspace.
 	pub fn hide(&self) {
 		match &self.backend {
-			Backend::Hyprland(socket) => run(socket, Arc::new(|| true), move |socket, _| {
-				move_window(socket, WORKSPACE, Some(WORKSPACE))
+			Backend::Hyprland(socket) => run(socket, Arc::new(|| true), move |socket, valid| {
+				move_window(socket, WORKSPACE, Some(WORKSPACE), valid)
 			}),
 			Backend::KWin(kwin) => kwin.set(kwin::State::Hidden),
 			Backend::Niri(niri) => niri.hide(),
@@ -164,7 +164,7 @@ impl Hider {
 			if !valid() {
 				return Ok(());
 			}
-			move_window(socket, workspace, id.as_deref())
+			move_window(socket, workspace, id.as_deref(), valid)
 		});
 	}
 }
@@ -228,6 +228,7 @@ fn move_window(
 	socket: &std::path::Path,
 	workspace: &str,
 	legacy_workspace: Option<&str>,
+	valid: &Valid,
 ) -> Result<(), Box<dyn std::error::Error>> {
 	if workspace.is_empty() || workspace.len() > 1024 || workspace.chars().any(char::is_control) {
 		return Err("invalid workspace address".into());
@@ -240,6 +241,9 @@ fn move_window(
 		&format!("dispatch movetoworkspacesilent {native_workspace},pid:{pid}"),
 	)?;
 	if reply.trim_ascii() == b"ok" {
+		return Ok(());
+	}
+	if !valid() {
 		return Ok(());
 	}
 	let quoted = workspace.replace('\\', "\\\\").replace('"', "\\\"");
@@ -311,7 +315,8 @@ mod tests {
 						.unwrap();
 				}
 			});
-			let result = move_window(&path, workspace, legacy);
+			let valid: Valid = Arc::new(|| true);
+			let result = move_window(&path, workspace, legacy, &valid);
 			server.join().unwrap();
 			std::fs::remove_file(path).unwrap();
 			result.unwrap();
