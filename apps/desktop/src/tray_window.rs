@@ -104,16 +104,17 @@ impl State {
 	/// Runs on the notification worker before the UI wakes. Only non-blocking compositor
 	/// IPC and the Wayland activation token are applied here; native winit restore runs on
 	/// the UI thread in `show`, so a synchronous display call cannot block invalidation.
+	/// Discovery runs off the startup path, so a click before it lands falls back.
 	pub fn notification_restorer(
 		&self,
-		activation: Option<platform::activation::Activation>,
+		activation: std::sync::Arc<std::sync::OnceLock<Option<platform::activation::Activation>>>,
 	) -> impl Fn(Option<&str>) + Send + Sync + 'static {
 		let compositor = self.compositor.clone();
 		move |token| {
 			if let Some(compositor) = &compositor {
 				compositor.show();
 			}
-			if let (Some(activation), Some(token)) = (&activation, token) {
+			if let (Some(Some(activation)), Some(token)) = (activation.get(), token) {
 				activation.activate(token);
 			}
 		}
