@@ -55,6 +55,7 @@ const GENERIC_BODY: &str = "You have a new message.";
 const TITLE_BYTES: usize = 256;
 const BODY_BYTES: usize = 512;
 const IMAGE_PATH_BYTES: usize = 512;
+const ACTION_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -234,6 +235,9 @@ impl Notifications {
 
 	/// Queue a privacy-preserving generic alert. False means disabled, unavailable or overloaded.
 	pub fn notify(&self, action: &str) -> bool {
+		if action.len() > ACTION_BYTES {
+			return false;
+		}
 		self.enqueue(Alert {
 			title: "Serein".into(),
 			body: GENERIC_BODY.into(),
@@ -278,6 +282,7 @@ impl Notifications {
 	) -> bool {
 		if title.len() > TITLE_BYTES
 			|| body.len() > BODY_BYTES
+			|| action.len() > ACTION_BYTES
 			|| image_path
 				.as_ref()
 				.is_some_and(|path| path.len() > IMAGE_PATH_BYTES)
@@ -586,6 +591,7 @@ fn show(alert: &Alert, activation: Activation) -> Result<NotificationHandle, ()>
 	{
 		let shown = zbus::block_on(linux::show(alert)).map_err(|_| ())?;
 		let close_connection = shown.connection.clone();
+		let close_server = shown.server.clone();
 		let id = shown.id;
 		Ok(NotificationHandle {
 			response: Some(Box::pin(async move {
@@ -593,7 +599,9 @@ fn show(alert: &Alert, activation: Activation) -> Result<NotificationHandle, ()>
 					activation.clicked(token.as_deref());
 				}
 			})),
-			close: Box::new(move || linux::close(&close_connection, id)),
+			close: Box::new(move || {
+				linux::close(&close_connection, close_server.as_deref(), id);
+			}),
 		})
 	}
 	#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
@@ -725,10 +733,15 @@ mod linux {
 	}
 
 	pub(super) async fn show(alert: &super::Alert) -> zbus::Result<Shown> {
-		let connection = zbus::connection::Builder::session()?
-			.method_timeout(METHOD_TIMEOUT)
-			.build()
-			.await?;
+		// `method_timeout` starts after the connection exists, so bound setup separately.
+		let connection = tokio::time::timeout(
+			METHOD_TIMEOUT,
+			zbus::connection::Builder::session()?
+				.method_timeout(METHOD_TIMEOUT)
+				.build(),
+		)
+		.await
+		.map_err(|_| zbus::Error::Failure("notification connection timed out".into()))??;
 		show_on(&connection, alert).await
 	}
 
@@ -874,12 +887,14 @@ mod linux {
 		}
 	}
 
-	pub(super) fn close(connection: &zbus::Connection, id: u32) {
+	pub(super) fn close(connection: &zbus::Connection, server: Option<&str>, id: u32) {
+		// Address the service that returned this id; a replacement instance may have reused it.
+		let Some(server) = server else { return };
 		let _ = zbus::block_on(async {
 			tokio::time::timeout(
 				METHOD_TIMEOUT,
 				connection.call_method(
-					Some(INTERFACE),
+					Some(server),
 					PATH,
 					Some(INTERFACE),
 					"CloseNotification",
@@ -1184,7 +1199,11 @@ mod tests {
 			);
 		}
 		assert!(
-			(std::mem::size_of::<Command>() + TITLE_BYTES + BODY_BYTES + IMAGE_PATH_BYTES)
+			(std::mem::size_of::<Command>()
+				+ TITLE_BYTES
+				+ BODY_BYTES
+				+ IMAGE_PATH_BYTES
+				+ ACTION_BYTES)
 				* QUEUE_ITEMS
 				<= 16 * 1024
 		);
@@ -1214,6 +1233,12 @@ mod tests {
 				"Message".into(),
 				None,
 				"Open Serein"
+			));
+			assert!(!notifications.notify_message(
+				"Serein".into(),
+				"Message".into(),
+				None,
+				&"x".repeat(ACTION_BYTES + 1)
 			));
 			assert!(receive.try_recv().is_err());
 		}
