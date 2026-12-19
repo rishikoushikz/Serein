@@ -48,7 +48,9 @@ pub(super) fn newest_valid<T>(
 	let mut kept = std::collections::VecDeque::new();
 	for request in requests {
 		if kept.len() == 8 {
-			kept.pop_front();
+			// Evict an obsolete request before a still-valid tray action.
+			let index = kept.iter().position(|queued| !valid(queued)).unwrap_or(0);
+			kept.remove(index);
 		}
 		kept.push_back(request);
 	}
@@ -345,6 +347,14 @@ mod coalescing_tests {
 		assert_eq!(
 			newest_valid(requests.into_iter(), |(_, valid)| *valid),
 			None
+		);
+
+		// A valid Hide survives a full batch of invalid conditional shows.
+		let mut requests = vec![("hide", true)];
+		requests.extend((0..8).map(|_| ("show", false)));
+		assert_eq!(
+			newest_valid(requests.into_iter(), |(_, valid)| *valid),
+			Some(("hide", true))
 		);
 	}
 }
