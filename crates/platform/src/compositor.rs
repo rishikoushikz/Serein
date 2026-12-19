@@ -40,6 +40,7 @@ pub type Valid = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Picks the newest queued request whose intent is still valid, so a cancelled notification
 /// restore cannot erase an earlier tray action. The batch is bounded; oldest drop first.
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn newest_valid<T>(
 	requests: impl Iterator<Item = T>,
 	valid: impl Fn(&T) -> bool,
