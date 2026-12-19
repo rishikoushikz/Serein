@@ -7,6 +7,8 @@
 //! niri has neither minimize nor hidden workspaces; its IPC parks windows on the bottom workspace.
 //! Umbriel minimizes only floating windows; its IPC floats a tiled window by id, then minimizes it.
 
+use std::sync::Arc;
+
 #[cfg(target_os = "linux")]
 #[path = "compositor/kwin.rs"]
 mod kwin;
@@ -33,6 +35,9 @@ enum Backend {
 	Umbriel(umbriel::Umbriel),
 }
 
+/// Rechecks whether a deferred show is still wanted. Checked just before the IPC request.
+pub type Valid = Arc<dyn Fn() -> bool + Send + Sync>;
+
 #[cfg(not(target_os = "linux"))]
 impl Hider {
 	/// Other platforms hide windows through winit, so nothing is detected here.
@@ -44,6 +49,7 @@ impl Hider {
 	}
 	pub fn hide(&self) {}
 	pub fn show(&self) {}
+	pub fn show_when(&self, _: Valid) {}
 	pub fn minimize(&self) -> bool {
 		false
 	}
@@ -88,7 +94,7 @@ impl Hider {
 	/// Moves this process's windows out of sight without focusing the hidden workspace.
 	pub fn hide(&self) {
 		match &self.backend {
-			Backend::Hyprland(socket) => run(socket, move |socket| {
+			Backend::Hyprland(socket) => run(socket, Arc::new(|| true), move |socket| {
 				move_window(socket, WORKSPACE, Some(WORKSPACE))
 			}),
 			Backend::KWin(kwin) => kwin.set(kwin::State::Hidden),
@@ -114,13 +120,34 @@ impl Hider {
 
 	/// Brings this process's windows back to the workspace the user is looking at.
 	pub fn show(&self) {
+		self.show_when(Arc::new(|| true));
+	}
+
+	/// Like [`Self::show`], but skips the request when `valid` no longer holds. Deferred
+	/// notification restore uses this so a dismissed click cannot raise the window later.
+	pub fn show_when(&self, valid: Valid) {
 		let socket = match &self.backend {
 			Backend::Hyprland(socket) => socket,
-			Backend::KWin(kwin) => return kwin.set(kwin::State::Shown),
-			Backend::Niri(niri) => return niri.show(),
-			Backend::Umbriel(umbriel) => return umbriel.show(),
+			Backend::KWin(kwin) => {
+				if valid() {
+					kwin.set(kwin::State::Shown);
+				}
+				return;
+			}
+			Backend::Niri(niri) => {
+				if valid() {
+					niri.show();
+				}
+				return;
+			}
+			Backend::Umbriel(umbriel) => {
+				if valid() {
+					umbriel.show();
+				}
+				return;
+			}
 		};
-		run(socket, move |socket| {
+		run(socket, valid, move |socket| {
 			let active = request(socket, "j/activeworkspace")?;
 			let active: serde_json::Value = serde_json::from_slice(&active)?;
 			let id = active
@@ -174,11 +201,15 @@ fn hyprland_socket() -> Option<std::path::PathBuf> {
 #[cfg(target_os = "linux")]
 fn run(
 	socket: &std::path::Path,
+	valid: Valid,
 	command: impl FnOnce(&std::path::Path) -> Result<(), Box<dyn std::error::Error>> + Send + 'static,
 ) {
 	let socket = socket.to_owned();
 	// Local socket traffic stays off the render thread; a stalled compositor must not stall the UI.
 	std::thread::spawn(move || {
+		if !valid() {
+			return;
+		}
 		if let Err(error) = command(&socket) {
 			eprintln!("Hyprland window hiding failed: {error}");
 		}

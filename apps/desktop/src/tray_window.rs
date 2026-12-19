@@ -108,11 +108,11 @@ impl State {
 	pub fn notification_restorer(
 		&self,
 		activation: std::sync::Arc<std::sync::OnceLock<Option<platform::activation::Activation>>>,
-	) -> impl Fn(Option<&str>) + Send + Sync + 'static {
+	) -> impl Fn(Option<&str>, platform::compositor::Valid) + Send + Sync + 'static {
 		let compositor = self.compositor.clone();
-		move |token| {
+		move |token, valid| {
 			if let Some(compositor) = &compositor {
-				compositor.show();
+				compositor.show_when(valid);
 			}
 			if let (Some(Some(activation)), Some(token)) = (activation.get(), token) {
 				activation.activate(token);

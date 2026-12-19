@@ -16,7 +16,7 @@ struct NotificationHandle {
 
 /// Restores the window from the notification thread, applying the desktop's activation
 /// token when one was delivered with the click.
-type Restore = Arc<dyn Fn(Option<&str>) + Send + Sync>;
+type Restore = Arc<dyn Fn(Option<&str>, crate::compositor::Valid) + Send + Sync>;
 
 #[derive(Clone)]
 struct Activation {
@@ -43,7 +43,15 @@ impl Activation {
 			return;
 		}
 		if self.send.try_send((self.generation, self.channel)).is_ok() {
-			(self.restore)(token);
+			let valid: crate::compositor::Valid = {
+				let current = Arc::clone(&self.current);
+				let generation = self.generation;
+				Arc::new(move || {
+					let now = current.load(Ordering::Acquire);
+					now == generation && now & 1 != 0
+				})
+			};
+			(self.restore)(token, valid);
 			(self.wake)();
 		}
 	}
@@ -130,7 +138,7 @@ impl Notifications {
 	/// which is what lets GNOME unminimize and focus the window on Wayland.
 	pub fn new(
 		wake: impl Fn() + Send + Sync + 'static,
-		restore: impl Fn(Option<&str>) + Send + Sync + 'static,
+		restore: impl Fn(Option<&str>, crate::compositor::Valid) + Send + Sync + 'static,
 	) -> Self {
 		let (activation_send, activated) = mpsc::sync_channel(QUEUE_ITEMS);
 		Self {
@@ -966,7 +974,7 @@ pub fn debug_activation_check(channel: model::Id) -> model::Id {
 	let recorded = Arc::clone(&restored);
 	let mut notifications = Notifications::new(
 		|| {},
-		move |token: Option<&str>| {
+		move |token: Option<&str>, _: crate::compositor::Valid| {
 			recorded.lock().unwrap().push(token.map(str::to_owned));
 		},
 	);
@@ -1164,7 +1172,7 @@ mod tests {
 		});
 		assert_eq!(alert.summary, "Serein");
 		assert_eq!(alert.body, "You have a new message.");
-		let mut notifications = Notifications::new(|| {}, |_| {});
+		let mut notifications = Notifications::new(|| {}, |_, _| {});
 		assert_eq!(notifications.status(), Status::Disabled);
 		assert!(notifications.send.is_none());
 		assert!(!notifications.notify("Open Serein"));
@@ -1213,7 +1221,7 @@ mod tests {
 		assert_eq!(notifications.status(), Status::Disabled);
 
 		{
-			let mut notifications = Notifications::new(|| {}, |_| {});
+			let mut notifications = Notifications::new(|| {}, |_, _| {});
 			let (send, receive) = mpsc::sync_channel(QUEUE_ITEMS);
 			notifications.send = Some(send);
 			notifications.generation.store(1, Ordering::Release);
@@ -1254,7 +1262,7 @@ mod tests {
 		let recorded = Arc::clone(&restored);
 		let mut notifications = Notifications::new(
 			|| {},
-			move |_| {
+			move |_, _| {
 				recorded.fetch_add(1, Ordering::AcqRel);
 			},
 		);
@@ -1317,7 +1325,7 @@ mod tests {
 			restore: {
 				let restored = Arc::clone(&restored);
 				let release = Arc::clone(&release);
-				Arc::new(move |_| {
+				Arc::new(move |_, _| {
 					restored.fetch_add(1, Ordering::AcqRel);
 					let _ = entered.send(());
 					release.wait();
@@ -1384,7 +1392,7 @@ mod tests {
 					current,
 					status,
 					Arc::new(|| {}),
-					Arc::new(|_| {}),
+					Arc::new(|_, _| {}),
 					activated,
 					lifecycle,
 					deliver,
@@ -1412,10 +1420,42 @@ mod tests {
 		worker.join().expect("worker exits");
 	}
 
+	/// Deferred compositor work rechecks the generation, so a dismissed click cannot raise.
+	#[test]
+	fn deferred_restore_carries_a_validity_check() {
+		let restored = Arc::new(Mutex::new(None::<crate::compositor::Valid>));
+		let recorded = Arc::clone(&restored);
+		let mut notifications = Notifications::new(
+			|| {},
+			move |_, valid| {
+				*recorded.lock().unwrap() = Some(valid);
+			},
+		);
+		notifications.generation.store(1, Ordering::Release);
+		let click = Activation {
+			send: notifications.activation_send.clone(),
+			generation: 1,
+			channel: None,
+			wake: Arc::clone(&notifications.wake),
+			restore: Arc::clone(&notifications.restore),
+			current: Arc::clone(&notifications.generation),
+			lifecycle: Arc::clone(&notifications.lifecycle),
+		};
+		click.clicked(None);
+		let valid = restored
+			.lock()
+			.unwrap()
+			.take()
+			.expect("restore carried a validity check");
+		assert!(valid());
+		notifications.dismiss();
+		assert!(!valid(), "a dismissed click must not defer a show");
+	}
+
 	/// A delivery failure must not stop the producer, but a failed platform preflight must.
 	#[test]
 	fn delivery_failure_retries_while_preflight_failure_blocks() {
-		let mut notifications = Notifications::new(|| {}, |_| {});
+		let mut notifications = Notifications::new(|| {}, |_, _| {});
 		let (send, receive) = mpsc::sync_channel(QUEUE_ITEMS);
 		notifications.send = Some(send);
 		notifications.generation.store(1, Ordering::Release);
