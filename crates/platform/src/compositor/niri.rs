@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 
 use super::Valid;
 
@@ -37,10 +37,15 @@ impl Niri {
 			.name("niri-hider".into())
 			.spawn(move || {
 				while let Ok(first) = receive.recv() {
-					let result = match latest(first, &receive) {
+					let Some(request) = super::newest_valid(
+						std::iter::once(first).chain(receive.try_iter()),
+						Request::valid,
+					) else {
+						continue;
+					};
+					let result = match request {
 						Request::Hide => park(&socket, std::process::id()),
-						Request::Show(valid) if valid() => restore(&socket, std::process::id()),
-						Request::Show(_) => Ok(()),
+						Request::Show(_) => restore(&socket, std::process::id()),
 					};
 					if let Err(error) = result {
 						eprintln!("niri window hiding failed: {error}");
@@ -64,8 +69,14 @@ impl Niri {
 
 /// Requests that queued up while the worker was busy collapse to the newest one: only the
 /// final hidden or shown state matters.
-fn latest(first: Request, queue: &Receiver<Request>) -> Request {
-	queue.try_iter().last().unwrap_or(first)
+impl Request {
+	/// Hide is unconditional; a show is only wanted while its generation check holds.
+	fn valid(&self) -> bool {
+		match self {
+			Self::Hide => true,
+			Self::Show(valid) => valid(),
+		}
+	}
 }
 
 fn park(socket: &Path, pid: u32) -> Result<()> {

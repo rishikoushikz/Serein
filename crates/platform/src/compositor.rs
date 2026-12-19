@@ -38,6 +38,22 @@ enum Backend {
 /// Rechecks whether a deferred show is still wanted. Checked just before the IPC request.
 pub type Valid = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Picks the newest queued request whose intent is still valid, so a cancelled notification
+/// restore cannot erase an earlier tray action. The batch is bounded; oldest drop first.
+pub(super) fn newest_valid<T>(
+	requests: impl Iterator<Item = T>,
+	valid: impl Fn(&T) -> bool,
+) -> Option<T> {
+	let mut kept = std::collections::VecDeque::new();
+	for request in requests {
+		if kept.len() == 8 {
+			kept.pop_front();
+		}
+		kept.push_back(request);
+	}
+	kept.into_iter().rev().find(|request| valid(request))
+}
+
 #[cfg(not(target_os = "linux"))]
 impl Hider {
 	/// Other platforms hide windows through winit, so nothing is detected here.
@@ -299,5 +315,30 @@ mod tests {
 			std::fs::remove_file(path).unwrap();
 			result.unwrap();
 		}
+	}
+}
+
+#[cfg(test)]
+mod coalescing_tests {
+	use super::*;
+
+	#[test]
+	fn coalescing_keeps_the_newest_still_valid_request() {
+		let requests = vec![("hide", true), ("conditional", false)];
+		assert_eq!(
+			newest_valid(requests.into_iter(), |(_, valid)| *valid),
+			Some(("hide", true)),
+			"a cancelled restore must not erase the earlier tray action"
+		);
+		let requests = vec![("hide", true), ("show", true)];
+		assert_eq!(
+			newest_valid(requests.into_iter(), |(_, valid)| *valid),
+			Some(("show", true))
+		);
+		let requests = vec![("hide", false), ("show", false)];
+		assert_eq!(
+			newest_valid(requests.into_iter(), |(_, valid)| *valid),
+			None
+		);
 	}
 }

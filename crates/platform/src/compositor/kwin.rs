@@ -7,7 +7,7 @@ use std::sync::{
 	atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::mpsc;
 
 use super::Valid;
 
@@ -25,7 +25,7 @@ pub enum State {
 /// Commands one background worker; the latest requested state wins.
 #[derive(Clone)]
 pub struct KWin {
-	desired: watch::Sender<(State, Valid)>,
+	desired: mpsc::UnboundedSender<(State, Valid)>,
 	available: Arc<AtomicBool>,
 }
 
@@ -50,8 +50,7 @@ impl KWin {
 			}
 			_ => Target::Pid(std::process::id()),
 		};
-		let initial: Valid = Arc::new(|| true);
-		let (desired, changes) = watch::channel((State::Shown, initial));
+		let (desired, changes) = mpsc::unbounded_channel();
 		let available = Arc::new(AtomicBool::new(false));
 		runtime.spawn(worker(changes, available.clone(), dir, target));
 		Some(Self { desired, available })
@@ -68,7 +67,7 @@ impl KWin {
 
 	/// Queues a state change that is dropped when `valid` no longer holds at execution time.
 	pub fn set_when(&self, state: State, valid: Valid) {
-		self.desired.send_replace((state, valid));
+		let _ = self.desired.send((state, valid));
 	}
 }
 
@@ -133,7 +132,7 @@ for (const w of kwin6 ? workspace.windowList() : workspace.clientList()) {{
 }
 
 async fn worker(
-	mut changes: watch::Receiver<(State, Valid)>,
+	mut changes: mpsc::UnboundedReceiver<(State, Valid)>,
 	available: Arc<AtomicBool>,
 	dir: PathBuf,
 	target: Target,
@@ -167,11 +166,13 @@ async fn worker(
 		}
 	};
 	available.store(true, Ordering::Release);
-	while changes.changed().await.is_ok() {
-		let (state, valid) = changes.borrow_and_update().clone();
-		if !valid() {
+	while let Some(first) = changes.recv().await {
+		let Some((state, _)) = super::newest_valid(
+			std::iter::once(first).chain(std::iter::from_fn(|| changes.try_recv().ok())),
+			|(_, valid)| valid(),
+		) else {
 			continue;
-		}
+		};
 		let path = &paths[state as usize];
 		match tokio::time::timeout(TIMEOUT, run(&bus, &scripting, &name, path)).await {
 			Ok(Ok(())) => {}
